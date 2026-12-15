@@ -9,15 +9,18 @@ description: >-
 
 When you author an intent resource in the
 `network-connector.sylvaproject.org` API group, the operator does not push it to
-nodes directly. It compiles all intent (and any legacy low-level resources) into
-a cluster-wide **`NetworkConfigRevision`**, then rolls that revision out
-**node by node** by generating per-node **`NodeNetworkConfig`** and
-**`NodeNetplanConfig`** objects. The node agents read those objects and program
+nodes directly. With `--enable-intent-reconciler`, it compiles all intent into
+per-node **`NodeNetworkConfig`** and **`NodeNetplanConfig`** objects and rolls
+them out **node by node** (see [Rollout troubleshooting](#rollout-troubleshooting)).
+No `NetworkConfigRevision` exists in this mode. The legacy reconciler compiles
+the low-level resources into a cluster-wide **`NetworkConfigRevision`** and rolls
+that revision out. The node agents read the per-node objects and program
 FRR/vSR and the host network namespace.
 
 ```text
-intent CRDs ──▶ NetworkConfigRevision ──▶ NodeNetworkConfig  ──▶ agent-cra-frr / agent-cra-vsr
-(network-connector)   (revision + rollout)   NodeNetplanConfig ──▶ agent-netplan / agent-hbn-l2
+intent CRDs ──────────────────────────────▶ NodeNetworkConfig  ──▶ agent-cra-frr / agent-cra-vsr
+(network-connector)                          NodeNetplanConfig ──▶ agent-netplan / agent-hbn-l2
+legacy CRDs ──▶ NetworkConfigRevision ──▶ (same per-node objects)
 ```
 
 To debug why intent is not reflected on a node, work **top-down**: start at your
@@ -28,7 +31,7 @@ actual interfaces/routes reported in `NodeNetworkStatus`.
 !!! note
     The intent controllers do **not** generate intermediate low-level
     `VRFRouteConfiguration` / `Layer2NetworkConfiguration` / `BGPPeering`
-    objects. Intent is merged straight into the revision. The low-level API
+    objects. Intent is merged straight into the per-node configs. The low-level API
     remains available only as a manual escape hatch — see
     [Legacy API](legacy-api.md).
 
@@ -63,8 +66,10 @@ See [Common conditions](#common-conditions) for what each type means.
 
 ### 2. Find the revision and its rollout status
 
-Every accepted config change produces a new `NetworkConfigRevision`. The rollout
-counters tell you how far the revision has progressed across the cluster.
+With the legacy reconciler, every accepted config change produces a new
+`NetworkConfigRevision`. The rollout counters tell you how far the revision has
+progressed across the cluster. The intent reconciler creates no revision; skip
+to step 3 and compare `spec.revision` with `status.lastAppliedRevision` per node.
 
 ```bash
 kubectl get ncr
@@ -164,9 +169,20 @@ kubectl nnc show <node-name> --context my-cluster
 
 ## Rollout troubleshooting
 
-The rollout is gated: the operator provisions one node, waits for its
-`NodeNetworkConfig` to reach `configStatus: provisioned`, then moves on. A single
-failing node stalls the rollout for the whole revision.
+The rollout is gated: the operator provisions at most `--max-updating` nodes
+(default 1), waits for their `NodeNetworkConfig` to reach
+`configStatus: provisioned`, then moves on. A single failing node stalls the
+rollout for the whole revision.
+
+With the intent reconciler, the same limit applies to Ready nodes; NotReady
+nodes get their config outside the limit. When a node reports `invalid` for its
+desired config, the operator logs `rollout stopped` and writes no new
+`NodeNetworkConfig` to any node. A node that waits for its `NodeNetworkConfig`
+also waits for its `NodeNetplanConfig`. The stop ends when a changed intent
+gives that node a new desired config, or when the node leaves the cluster.
+`--config-timeout` and `--preconfig-timeout` do not apply: a Ready node that
+never finishes its update holds its slot. The `NetworkConfigRevision` items
+below apply to the legacy reconciler only.
 
 - **Stuck rollout / invalidated revision.** If a node fails during the first rollout, the
   revision is marked invalid and records the culprit:

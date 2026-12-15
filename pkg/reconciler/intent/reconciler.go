@@ -21,7 +21,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -44,6 +46,7 @@ import (
 	"github.com/telekom/das-schiff-network-operator/pkg/reconciler/intent/resolver"
 	"github.com/telekom/das-schiff-network-operator/pkg/reconciler/intent/status"
 	"github.com/telekom/das-schiff-network-operator/pkg/reconciler/nncnames"
+	"github.com/telekom/das-schiff-network-operator/pkg/reconciler/operator"
 )
 
 const (
@@ -65,23 +68,38 @@ type Reconciler struct {
 	statusUpdater    *status.Updater
 	ipamAllocator    *ipam.Allocator
 	legacyDetector   *legacy.Detector
+
+	// maxUpdating limits the Ready nodes that update their NodeNetworkConfig at one time.
+	maxUpdating int
+	// written maps a node name to the revision this process last wrote to its
+	// NodeNetworkConfig. The gate counts such a node as updating until the
+	// informer cache shows that revision. The debouncer runs one pass at a
+	// time, so the map needs no lock.
+	written map[string]string
 }
 
 // NewReconciler creates a new intent reconciler.
 // The namespace parameter restricts which namespace intent CRDs are read from.
 // An empty string means all namespaces (cluster-wide).
+// The maxUpdating parameter limits the Ready nodes that update at one time.
 func NewReconciler(
 	clusterClient client.Client,
 	logger logr.Logger,
 	timeout time.Duration,
+	maxUpdating int,
 	namespace string,
 	eventRecorders ...events.EventRecorder,
 ) (*Reconciler, error) {
+	if maxUpdating < 1 {
+		return nil, fmt.Errorf("maxUpdating must be at least 1, got %d", maxUpdating)
+	}
 	r := &Reconciler{
-		logger:    logger,
-		timeout:   timeout,
-		client:    clusterClient,
-		namespace: namespace,
+		logger:      logger,
+		timeout:     timeout,
+		client:      clusterClient,
+		namespace:   namespace,
+		maxUpdating: maxUpdating,
+		written:     map[string]string{},
 		builders: []builder.Builder{
 			builder.NewL2ABuilder(),
 			builder.NewInboundBuilder(),
@@ -231,16 +249,93 @@ func (r *Reconciler) nodeLocalASNs(ctx context.Context) map[string]int64 {
 	return asns
 }
 
+// nodePlan holds the assembled configuration for one node.
+type nodePlan struct {
+	node    *corev1.Node
+	spec    *networkv1alpha1.NodeNetworkConfigSpec
+	origins map[string]string
+	netplan *netplan.State
+}
+
 // applyNodeConfigs assembles each node's contributions and applies the resulting
 // NodeNetworkConfig and NodeNetplanConfig. Per-node failures are logged and
-// skipped so one bad node does not block the others.
+// skipped so one bad node does not block the others. A rollout gate limits
+// the nodes that update at one time and stops the rollout when a node reports
+// its desired config as invalid.
 func (r *Reconciler) applyNodeConfigs(
 	ctx context.Context,
 	fetched *resolver.FetchedResources,
 	contributions map[string][]*builder.NodeContribution,
 ) {
-	for i := range fetched.Nodes {
-		node := &fetched.Nodes[i]
+	plans := r.planNodeConfigs(fetched.Nodes, contributions)
+
+	nncList := &networkv1alpha1.NodeNetworkConfigList{}
+	if err := r.client.List(ctx, nncList); err != nil {
+		// The gate cannot count updating nodes without the current NNCs, so write nothing.
+		r.logger.Error(err, "unable to list NodeNetworkConfigs; skipping apply")
+		return
+	}
+	current := make(map[string]*networkv1alpha1.NodeNetworkConfig, len(nncList.Items))
+	for i := range nncList.Items {
+		current[nncList.Items[i].Name] = &nncList.Items[i]
+	}
+
+	gate := r.newRolloutGate(fetched.Nodes, current, plans)
+	if gate.blockedBy != "" {
+		r.logger.Error(fmt.Errorf("node %s reports its desired config as invalid: %s", gate.blockedBy, gate.blockedMessage),
+			"rollout stopped; NodeNetworkConfig writes wait for a new desired config on that node")
+	}
+
+	deferred := 0
+	for _, p := range plans {
+		node := p.node
+		switch {
+		case nncInSync(current[node.Name], p.spec.Revision):
+			// The NNC already has the desired revision. Only the netplan may need a write.
+		case gate.blockedBy != "":
+			// A stopped rollout writes neither the NNC nor the matching netplan.
+			deferred++
+			continue
+		case !gate.admit(node.Name, isNodeReady(node)):
+			deferred++
+			continue
+		default:
+			// 7. Create or update NNC.
+			result, err := r.applyNNC(ctx, node, p.spec, p.origins)
+			if err != nil {
+				r.logger.Error(err, "failed to apply NodeNetworkConfig", "node", node.Name)
+				continue
+			}
+			switch result {
+			case nncWritten:
+				r.written[node.Name] = p.spec.Revision
+			case nncSkippedProvisioning:
+				// The netplan waits for the NNC so both carry the same intent.
+				deferred++
+				continue
+			case nncUnchanged:
+				// The fresh read already shows the desired revision.
+			}
+		}
+
+		// 8. Create or update NodeNetplanConfig (host-side VLANs for HBN-L2 agent).
+		if err := r.applyNetplanConfig(ctx, node, p.netplan); err != nil {
+			r.logger.Error(err, "failed to apply NodeNetplanConfig", "node", node.Name)
+			continue
+		}
+	}
+	if deferred > 0 {
+		r.logger.Info("rollout gate deferred node config writes",
+			"deferred", deferred, "updating", len(gate.updating), "maxUpdating", r.maxUpdating, "blockedBy", gate.blockedBy)
+	}
+}
+
+// planNodeConfigs assembles the desired configuration per node. It returns the
+// plans sorted by node name so the rollout order is deterministic.
+func (r *Reconciler) planNodeConfigs(nodes []corev1.Node, contributions map[string][]*builder.NodeContribution) []nodePlan {
+	plans := make([]nodePlan, 0, len(nodes))
+	for i := range nodes {
+		node := &nodes[i]
 		result, err := assembler.Assemble(contributions[node.Name])
 		if err != nil {
 			r.logger.Error(err, "assembly failed", "node", node.Name)
@@ -262,19 +357,152 @@ func (r *Reconciler) applyNodeConfigs(
 		}
 		result.Spec.Revision = revision
 
-		// 7. Create or update NNC.
-		if err := r.applyNNC(ctx, node, result.Spec, result.Origins); err != nil {
-			r.logger.Error(err, "failed to apply NodeNetworkConfig", "node", node.Name)
-			continue
-		}
+		plans = append(plans, nodePlan{
+			node:    node,
+			spec:    result.Spec,
+			origins: result.Origins,
+			netplan: buildNetplanState(result.Spec, result.NetplanNodeIPs),
+		})
+	}
+	slices.SortFunc(plans, func(a, b nodePlan) int { return strings.Compare(a.node.Name, b.node.Name) })
+	return plans
+}
 
-		// 8. Create or update NodeNetplanConfig (host-side VLANs for HBN-L2 agent).
-		netplanState := buildNetplanState(result.Spec, result.NetplanNodeIPs)
-		if err := r.applyNetplanConfig(ctx, node, netplanState); err != nil {
-			r.logger.Error(err, "failed to apply NodeNetplanConfig", "node", node.Name)
-			continue
+// nncRolloutState is the rollout state of one NodeNetworkConfig.
+type nncRolloutState int
+
+const (
+	nncSettled nncRolloutState = iota
+	nncUpdating
+	nncFailed
+)
+
+// rolloutStateOf classifies an NNC like the legacy revision counters do. A
+// node that once provisioned its current spec stays settled during recovery.
+// A provisioned or invalid status of an older spec means the agent did not
+// pick up the current spec yet.
+func rolloutStateOf(cfg *networkv1alpha1.NodeNetworkConfig) nncRolloutState {
+	if cfg.HasSuccessfulConfig() {
+		return nncSettled
+	}
+	if cfg.Spec.Revision != cfg.Status.LastAppliedRevision || cfg.Spec.ConfigHash != cfg.Status.LastAppliedConfigHash {
+		// The status belongs to an older spec.
+		return nncUpdating
+	}
+	switch cfg.Status.ConfigStatus {
+	case operator.StatusProvisioned:
+		return nncSettled
+	case operator.StatusInvalid:
+		return nncFailed
+	default:
+		// Empty status: the agent did not start yet. "provisioning": the agent applies the spec.
+		return nncUpdating
+	}
+}
+
+// rolloutGate decides which nodes may get a new NodeNetworkConfig in one pass.
+type rolloutGate struct {
+	// budget is the number of Ready nodes that may still start an update.
+	budget int
+	// updating holds the Ready nodes that are in an update.
+	updating map[string]bool
+	// blockedBy names the node that reports its desired config as invalid.
+	blockedBy      string
+	blockedMessage string
+}
+
+// newRolloutGate counts the Ready nodes that are in an update and finds a node
+// that reports its desired config as invalid. A node counts as updating when
+// its NNC is not settled, or when this process wrote a revision that the cache
+// does not show yet. NotReady nodes do not count: a node that is down must not
+// hold a slot forever.
+func (r *Reconciler) newRolloutGate(nodes []corev1.Node, current map[string]*networkv1alpha1.NodeNetworkConfig, plans []nodePlan) *rolloutGate {
+	desired := make(map[string]string, len(plans))
+	for _, p := range plans {
+		desired[p.node.Name] = p.spec.Revision
+	}
+
+	present := make(map[string]bool, len(nodes))
+	for i := range nodes {
+		present[nodes[i].Name] = true
+	}
+	for name := range r.written {
+		if !present[name] {
+			delete(r.written, name)
 		}
 	}
+
+	gate := &rolloutGate{updating: map[string]bool{}}
+	for i := range nodes {
+		node := &nodes[i]
+		cfg := current[node.Name]
+		state := r.nodeRolloutState(node.Name, cfg)
+		if state == nncUpdating && isNodeReady(node) {
+			gate.updating[node.Name] = true
+		}
+		// Only a failure of the config that the node should run stops the
+		// rollout. A new desired config on that node releases the stop. The
+		// first node by name is reported so the log is stable.
+		if state == nncFailed && desired[node.Name] != "" && cfg.Spec.Revision == desired[node.Name] &&
+			(gate.blockedBy == "" || node.Name < gate.blockedBy) {
+			gate.blockedBy = node.Name
+			gate.blockedMessage = cfg.Status.ErrorMessage
+		}
+	}
+	gate.budget = r.maxUpdating - len(gate.updating)
+	return gate
+}
+
+// nodeRolloutState returns the rollout state of the node's NNC. It forgets a
+// recorded write once the cache shows it.
+func (r *Reconciler) nodeRolloutState(node string, cfg *networkv1alpha1.NodeNetworkConfig) nncRolloutState {
+	if rev, ok := r.written[node]; ok && cfg != nil && cfg.Spec.Revision == rev {
+		// The cache shows our write; the NNC status decides from now on.
+		delete(r.written, node)
+	}
+	switch {
+	case r.written[node] != "":
+		// The cache does not show our write yet.
+		return nncUpdating
+	case cfg == nil:
+		return nncSettled
+	default:
+		return rolloutStateOf(cfg)
+	}
+}
+
+// admit reports whether the node may get a new NNC in this pass, and takes a
+// slot from the budget when the node starts an update.
+func (g *rolloutGate) admit(node string, ready bool) bool {
+	switch {
+	case !ready:
+		// NotReady nodes are outside the budget, like in the legacy rollout.
+		return true
+	case g.updating[node]:
+		// The node already holds a slot; a newer spec does not take another one.
+		return true
+	case g.budget > 0:
+		g.budget--
+		g.updating[node] = true
+		return true
+	default:
+		return false
+	}
+}
+
+// nncInSync reports whether the NNC has the desired revision and the intent label.
+func nncInSync(cfg *networkv1alpha1.NodeNetworkConfig, revision string) bool {
+	return cfg != nil && cfg.Spec.Revision == revision && hasIntentManagedLabel(cfg)
+}
+
+// isNodeReady reports whether the node has the condition Ready=True.
+func isNodeReady(node *corev1.Node) bool {
+	for i := range node.Status.Conditions {
+		if node.Status.Conditions[i].Type == corev1.NodeReady {
+			return node.Status.Conditions[i].Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 // filterActive returns only items without a DeletionTimestamp (not being deleted).
@@ -437,47 +665,56 @@ func (r *Reconciler) resolveBGPPasswords(ctx context.Context, peerings []nc.BGPP
 
 const originsAnnotation = "network-connector.sylvaproject.org/origins"
 
+// nncApplyResult tells what applyNNC did with the NodeNetworkConfig.
+type nncApplyResult int
+
+const (
+	nncUnchanged nncApplyResult = iota
+	nncWritten
+	nncSkippedProvisioning
+)
+
 // applyNNC creates or updates a NodeNetworkConfig for a node.
 // It skips nodes that are currently provisioning (rolling update gate).
-func (r *Reconciler) applyNNC(ctx context.Context, node *corev1.Node, spec *networkv1alpha1.NodeNetworkConfigSpec, origins map[string]string) error {
+func (r *Reconciler) applyNNC(ctx context.Context, node *corev1.Node, spec *networkv1alpha1.NodeNetworkConfigSpec, origins map[string]string) (nncApplyResult, error) {
 	const maxRetries = 5
 	const conflictRetryDelay = 200 * time.Millisecond
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		err := r.tryApplyNNC(ctx, node, spec, origins)
+		result, err := r.tryApplyNNC(ctx, node, spec, origins)
 		if err == nil {
-			return nil
+			return result, nil
 		}
 		if !apierrors.IsConflict(err) {
-			return err
+			return nncUnchanged, err
 		}
 		r.logger.Info("NNC update conflict, retrying", "node", node.Name, "attempt", attempt+1)
 		select {
 		case <-time.After(conflictRetryDelay):
 		case <-ctx.Done():
-			return fmt.Errorf("context done while retrying NNC update: %w", ctx.Err())
+			return nncUnchanged, fmt.Errorf("context done while retrying NNC update: %w", ctx.Err())
 		}
 	}
-	return fmt.Errorf("NNC update for node %s failed after %d retries due to conflicts", node.Name, maxRetries)
+	return nncUnchanged, fmt.Errorf("NNC update for node %s failed after %d retries due to conflicts", node.Name, maxRetries)
 }
 
-func (r *Reconciler) tryApplyNNC(ctx context.Context, node *corev1.Node, spec *networkv1alpha1.NodeNetworkConfigSpec, origins map[string]string) error {
+func (r *Reconciler) tryApplyNNC(ctx context.Context, node *corev1.Node, spec *networkv1alpha1.NodeNetworkConfigSpec, origins map[string]string) (nncApplyResult, error) {
 	existing := &networkv1alpha1.NodeNetworkConfig{}
 	err := r.client.Get(ctx, client.ObjectKey{Name: node.Name}, existing)
 
 	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("error getting NodeNetworkConfig for node %s: %w", node.Name, err)
+		return nncUnchanged, fmt.Errorf("error getting NodeNetworkConfig for node %s: %w", node.Name, err)
 	}
 
 	if err == nil {
 		// NNC exists — check if update needed.
 		if existing.Spec.Revision == spec.Revision && hasIntentManagedLabel(existing) {
-			return nil // no change
+			return nncUnchanged, nil
 		}
 
 		// Skip nodes currently provisioning (rolling update gate).
-		if existing.Status.ConfigStatus == "provisioning" {
+		if existing.Status.ConfigStatus == operator.StatusProvisioning {
 			r.logger.Info("skipping node — currently provisioning", "node", node.Name)
-			return nil
+			return nncSkippedProvisioning, nil
 		}
 
 		// Strip legacy owner refs (NetworkConfigRevision) and ensure only Node owner.
@@ -486,9 +723,9 @@ func (r *Reconciler) tryApplyNNC(ctx context.Context, node *corev1.Node, spec *n
 		existing.Spec = *spec
 		setOriginsAnnotation(existing, origins)
 		if err := r.client.Update(ctx, existing); err != nil {
-			return fmt.Errorf("error updating NodeNetworkConfig for node %s: %w", node.Name, err)
+			return nncUnchanged, fmt.Errorf("error updating NodeNetworkConfig for node %s: %w", node.Name, err)
 		}
-		return nil
+		return nncWritten, nil
 	}
 
 	// NNC does not exist — create it.
@@ -502,13 +739,13 @@ func (r *Reconciler) tryApplyNNC(ctx context.Context, node *corev1.Node, spec *n
 	setOriginsAnnotation(nnc, origins)
 
 	if err := controllerutil.SetOwnerReference(node, nnc, r.client.Scheme()); err != nil {
-		return fmt.Errorf("error setting owner reference for NNC %s: %w", node.Name, err)
+		return nncUnchanged, fmt.Errorf("error setting owner reference for NNC %s: %w", node.Name, err)
 	}
 
 	if err := r.client.Create(ctx, nnc); err != nil {
-		return fmt.Errorf("error creating NodeNetworkConfig for node %s: %w", node.Name, err)
+		return nncUnchanged, fmt.Errorf("error creating NodeNetworkConfig for node %s: %w", node.Name, err)
 	}
-	return nil
+	return nncWritten, nil
 }
 
 // setOriginsAnnotation writes the origins map as a JSON annotation on the NNC.

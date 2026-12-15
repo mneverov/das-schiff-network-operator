@@ -90,16 +90,21 @@ func findReadyStatus(n *corev1.Node) corev1.ConditionStatus {
 	return corev1.ConditionUnknown
 }
 
-// nncStatusPredicate fires intent reconciliation when an NNC transitions
-// out of the "provisioning" state. The intent reconciler skips spec writes
-// while the on-node agent is still applying the previous spec
-// (NodeNetworkConfig.Status.ConfigStatus == "provisioning"). Without this
-// watch the skipped node would remain on the stale spec until the next
-// unrelated intent CRD change, which causes test flakes when an L2A or
-// similar object is created during a brief provisioning window.
+// nncStatusPredicate fires intent reconciliation when an agent finishes
+// work on an NNC: the status leaves "provisioning", or the status or the
+// last applied revision changes to a value other than "provisioning". The
+// rollout gate waits for these transitions before it writes the next nodes,
+// and the reconciler skips spec writes while the on-node agent still applies
+// the previous spec. Without this watch a deferred node would remain on the
+// stale spec until the next unrelated intent CRD change.
 //
-// Other transitions (Create, Delete, status churn within "provisioning")
-// are intentionally ignored to avoid extra reconcile work.
+// The second case covers the agent fast path: when the node already runs the
+// new spec, the agent sets "provisioned" directly, for example from
+// "invalid" or from "provisioned" of an older revision.
+//
+// Other transitions (Create, Delete, the start of provisioning, status writes
+// that change neither status nor revision) are ignored to avoid extra
+// reconcile work.
 func nncStatusPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc:  func(event.CreateEvent) bool { return false },
@@ -111,8 +116,11 @@ func nncStatusPredicate() predicate.Predicate {
 			if !okOld || !okNew {
 				return false
 			}
-			return oldNNC.Status.ConfigStatus == operator.StatusProvisioning &&
-				newNNC.Status.ConfigStatus != operator.StatusProvisioning
+			if newNNC.Status.ConfigStatus == operator.StatusProvisioning {
+				return false
+			}
+			return oldNNC.Status.ConfigStatus != newNNC.Status.ConfigStatus ||
+				oldNNC.Status.LastAppliedRevision != newNNC.Status.LastAppliedRevision
 		},
 	}
 }

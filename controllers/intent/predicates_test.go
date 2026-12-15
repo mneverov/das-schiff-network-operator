@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
+	networkv1alpha1 "github.com/telekom/das-schiff-network-operator/api/v1alpha1"
 	nc "github.com/telekom/das-schiff-network-operator/api/v1alpha1/network-connector"
 )
 
@@ -153,5 +154,38 @@ func TestNodePredicate_CreateDeleteGenericAlwaysAccepted(t *testing.T) {
 	}
 	if !p.Generic(event.GenericEvent{Object: n}) {
 		t.Fatalf("expected generic to be accepted")
+	}
+}
+
+func makeNNC(status, lastApplied string) *networkv1alpha1.NodeNetworkConfig {
+	return &networkv1alpha1.NodeNetworkConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1"},
+		Status: networkv1alpha1.NodeNetworkConfigStatus{
+			ConfigStatus:        status,
+			LastAppliedRevision: lastApplied,
+		},
+	}
+}
+
+func TestNNCStatusPredicate(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		old, new *networkv1alpha1.NodeNetworkConfig
+		want     bool
+	}{
+		{name: "provisioning to provisioned", old: makeNNC("provisioning", "a"), new: makeNNC("provisioned", "b"), want: true},
+		{name: "provisioning to invalid", old: makeNNC("provisioning", "a"), new: makeNNC("invalid", "b"), want: true},
+		// The agent fast path sets provisioned without a provisioning step.
+		{name: "invalid to provisioned", old: makeNNC("invalid", "b"), new: makeNNC("provisioned", "a"), want: true},
+		{name: "provisioned of a new revision", old: makeNNC("provisioned", "a"), new: makeNNC("provisioned", "b"), want: true},
+		{name: "start of provisioning", old: makeNNC("provisioned", "a"), new: makeNNC("provisioning", "a"), want: false},
+		{name: "status write without change", old: makeNNC("provisioned", "a"), new: makeNNC("provisioned", "a"), want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := nncStatusPredicate().Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new})
+			if got != tt.want {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

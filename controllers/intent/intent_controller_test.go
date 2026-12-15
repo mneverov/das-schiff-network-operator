@@ -31,7 +31,7 @@ func newTestController(t *testing.T) *Controller {
 	fakeClient := fake.NewClientBuilder().WithScheme(s).Build()
 	logger := zap.New(zap.UseDevMode(true))
 
-	reconciler, err := intentreconciler.NewReconciler(fakeClient, logger, 60*time.Second, "")
+	reconciler, err := intentreconciler.NewReconciler(fakeClient, logger, 60*time.Second, 1, "")
 	if err != nil {
 		t.Fatalf("failed to create intent reconciler: %v", err)
 	}

@@ -95,9 +95,9 @@ func parseFlags() *operatorConfig {
 	flag.StringVar(&cfg.apiTimeout, "api-timeout", operator.DefaultTimeout,
 		"Timeout for Kubernetes API connections (default: 60s).")
 	flag.StringVar(&cfg.preconfigTimeout, "preconfig-timeout", operator.DefaultPreconfigTimout,
-		"Timeout for NodeConfig reconciliation process, when agent DID NOT picked the work yet")
+		"Timeout for NodeConfig reconciliation process, when agent DID NOT picked the work yet. Legacy reconciler only.")
 	flag.StringVar(&cfg.configTimeout, "config-timeout", operator.DefaultConfigTimeout,
-		"Timeout for NodeConfig reconciliation process, when agent picked the work")
+		"Timeout for NodeConfig reconciliation process, when agent picked the work. Legacy reconciler only.")
 	flag.IntVar(&cfg.maxUpdating, "max-updating", 1,
 		"Configures how many nodes can be updated simultaneously when rolling update is performed.")
 	flag.BoolVar(&cfg.disableCertRotation, "disable-cert-rotation", false,
@@ -281,6 +281,7 @@ func setupIntentReconciler(mgr manager.Manager, apiTimeout time.Duration, cfg *o
 		mgr.GetClient(),
 		mgr.GetLogger().WithName("IntentReconciler"),
 		apiTimeout,
+		cfg.maxUpdating,
 		cfg.intentNamespace,
 		mgr.GetEventRecorder("intent-reconciler"),
 	)
