@@ -39,6 +39,7 @@ type FetchedResources struct {
 	TrafficMirrors       []nc.TrafficMirror
 	AnnouncementPolicies []nc.AnnouncementPolicy
 	NodeAttachments      []nc.NodeAttachment
+	InterfaceConfigs     []nc.InterfaceConfig
 
 	// BGPPasswords holds resolved BGP session passwords keyed by
 	// "<namespace>/<name>" of the BGPPeering. Populated by the reconciler from

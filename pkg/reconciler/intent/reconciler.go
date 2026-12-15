@@ -239,6 +239,15 @@ func (r *Reconciler) applyNodeConfigs(
 	fetched *resolver.FetchedResources,
 	contributions map[string][]*builder.NodeContribution,
 ) {
+	// The NodeNetplanConfig carries the InterfaceConfig devices too. When an
+	// InterfaceConfig cannot be converted, skip all NodeNetplanConfig writes
+	// and keep the last-good state: without the InterfaceConfig the write
+	// would drop its bonds and ethernets from the nodes it selects.
+	ifconfigs, ifconfigErr := compileInterfaceConfigs(fetched.InterfaceConfigs)
+	if ifconfigErr != nil {
+		r.logger.Error(ifconfigErr, "skipping NodeNetplanConfig apply; preserving last-good config")
+	}
+
 	for i := range fetched.Nodes {
 		node := &fetched.Nodes[i]
 		result, err := assembler.Assemble(contributions[node.Name])
@@ -268,8 +277,13 @@ func (r *Reconciler) applyNodeConfigs(
 			continue
 		}
 
-		// 8. Create or update NodeNetplanConfig (host-side VLANs for HBN-L2 agent).
+		// 8. Create or update NodeNetplanConfig (host-side VLANs for HBN-L2
+		// agent, plus the ethernets and bonds of the InterfaceConfigs).
+		if ifconfigErr != nil {
+			continue
+		}
 		netplanState := buildNetplanState(result.Spec, result.NetplanNodeIPs)
+		mergeInterfaceConfigs(netplanState, ifconfigs, node, r.logger)
 		if err := r.applyNetplanConfig(ctx, node, netplanState); err != nil {
 			r.logger.Error(err, "failed to apply NodeNetplanConfig", "node", node.Name)
 			continue
@@ -393,6 +407,13 @@ func (r *Reconciler) fetchAll(ctx context.Context) (*resolver.FetchedResources, 
 		f.NodeAttachments = append(f.NodeAttachments, filterActive(l.Items)...)
 	}); err != nil {
 		return nil, fmt.Errorf("error listing NodeAttachments: %w", err)
+	}
+
+	// InterfaceConfig is cluster-scoped: list it without the namespace filter.
+	if err := listInto[*nc.InterfaceConfigList](ctx, r.client, nil, func(l *nc.InterfaceConfigList) {
+		f.InterfaceConfigs = append(f.InterfaceConfigs, filterActive(l.Items)...)
+	}); err != nil {
+		return nil, fmt.Errorf("error listing InterfaceConfigs: %w", err)
 	}
 
 	// Resolve BGPPeering AuthSecretRefs to inline passwords. Skipping (with a
@@ -614,8 +635,9 @@ func (r *Reconciler) cleanupOrphanedNNCs(ctx context.Context, nodes []corev1.Nod
 // interfaceRef NIC/bond in non-HBN mode) must be declared out-of-band — via the
 // static 10-hbn.yaml for hbn, or via an InterfaceConfig / host netplan for a
 // non-HBN parent — since its type (ethernet vs bond vs bridge) is not knowable
-// here. When nodeIPs are allocated, the VLAN device also gets per-node addresses
-// and routes pointing to the IRB anycast gateway. When no VLAN tag is set
+// here. The caller merges the InterfaceConfig devices into the result. When
+// nodeIPs are allocated, the VLAN device also gets per-node addresses and
+// routes pointing to the IRB anycast gateway. When no VLAN tag is set
 // (native/untagged mode), addresses and routes are placed directly on the parent
 // ethernet interface.
 func buildNetplanState(spec *networkv1alpha1.NodeNetworkConfigSpec, nodeIPs map[string]builder.NetplanNodeIP) *netplan.State {

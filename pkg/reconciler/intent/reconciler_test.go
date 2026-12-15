@@ -1391,3 +1391,105 @@ func TestReconcileL2ADefaultsToVLANNameFromNetworkRef(t *testing.T) {
 	assert.Equal(t, expectedKey, got.Status.InterfaceName,
 		"status.interfaceName should default to vlan.<vlan from networkRef>")
 }
+
+// TestReconcileMergesInterfaceConfigIntoNodeNetplanConfig checks that the
+// intent reconciler writes the bonds and ethernets of an InterfaceConfig and
+// the VLANs of a Layer2Attachment into the same NodeNetplanConfig. Before, two
+// controllers replaced the whole spec of that object, so the last writer
+// dropped the devices of the other.
+func TestReconcileMergesInterfaceConfigIntoNodeNetplanConfig(t *testing.T) {
+	ctx := context.Background()
+	nodeName := "ifc-merge-node"
+
+	createNode(t, ctx, nodeName, map[string]string{"ifc-merge": "true"})
+	createObj(t, ctx, &nc.InterfaceConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "ifc-merge-bond"},
+		Spec: nc.InterfaceConfigSpec{
+			NodeSelector: metav1.LabelSelector{MatchLabels: map[string]string{"ifc-merge": "true"}},
+			Ethernets: map[string]nc.EthernetConfig{
+				"eth0": {Mtu: ptr(int32(9000))},
+				"eth1": {Mtu: ptr(int32(9000))},
+			},
+			Bonds: map[string]nc.BondConfig{
+				"bond0": {
+					Interfaces: []string{"eth0", "eth1"},
+					Parameters: &nc.BondParameters{Mode: "802.3ad"},
+				},
+			},
+		},
+	})
+	// Pure L2 Network (no VNI): the VLAN goes onto the bond named by interfaceRef.
+	createObj(t, ctx, &nc.Network{
+		ObjectMeta: metav1.ObjectMeta{Name: "net-ifc-merge", Namespace: testNamespace},
+		Spec:       nc.NetworkSpec{VLAN: ptr(int32(610))},
+	})
+	l2a := makeL2A("l2a-ifc-merge", "net-ifc-merge", nil,
+		&metav1.LabelSelector{MatchLabels: map[string]string{"ifc-merge": "true"}})
+	l2a.Spec.InterfaceRef = ptr("bond0")
+	createObj(t, ctx, l2a)
+
+	require.NoError(t, reconciler.ReconcileDebounced(ctx), "reconcile failed")
+	t.Cleanup(func() { //nolint:contextcheck // cleanup runs outside test context
+		_ = k8sClient.Delete(context.Background(), &networkv1alpha1.NodeNetworkConfig{ObjectMeta: metav1.ObjectMeta{Name: nodeName}})
+	})
+
+	npc := getNetplanConfig(t, ctx, nodeName)
+	network := npc.Spec.DesiredState.Network
+
+	bond, ok := network.Bonds["bond0"]
+	require.True(t, ok, "expected bond0 from the InterfaceConfig, got bonds: %v", mapKeys(network.Bonds))
+	var bondData map[string]interface{}
+	require.NoError(t, k8syaml.Unmarshal(bond.Raw, &bondData))
+	assert.Equal(t, []interface{}{"eth0", "eth1"}, bondData["interfaces"])
+
+	assert.ElementsMatch(t, []string{"eth0", "eth1"}, mapKeys(network.Ethernets))
+
+	vlan, ok := network.VLans["vlan.610"]
+	require.True(t, ok, "expected vlan.610 from the Layer2Attachment, got vlans: %v", mapKeys(network.VLans))
+	var vlanData map[string]interface{}
+	require.NoError(t, k8syaml.Unmarshal(vlan.Raw, &vlanData))
+	assert.Equal(t, "bond0", vlanData["link"])
+}
+
+// TestReconcileKeepsNodeNetplanConfigOnInvalidInterfaceConfig checks that an
+// InterfaceConfig whose nodeSelector cannot be parsed stops all
+// NodeNetplanConfig writes. Without the InterfaceConfig the write would drop
+// its bonds from the nodes it selected, so the last-good spec stays.
+func TestReconcileKeepsNodeNetplanConfigOnInvalidInterfaceConfig(t *testing.T) {
+	ctx := context.Background()
+	nodeName := "ifc-invalid-node"
+
+	createNode(t, ctx, nodeName, map[string]string{"ifc-invalid": "true"})
+	createObj(t, ctx, &nc.Network{
+		ObjectMeta: metav1.ObjectMeta{Name: "net-ifc-invalid", Namespace: testNamespace},
+		Spec:       nc.NetworkSpec{VLAN: ptr(int32(620))},
+	})
+	l2a := makeL2A("l2a-ifc-invalid", "net-ifc-invalid", nil,
+		&metav1.LabelSelector{MatchLabels: map[string]string{"ifc-invalid": "true"}})
+	l2a.Spec.InterfaceRef = ptr("eth3")
+	createObj(t, ctx, l2a)
+
+	require.NoError(t, reconciler.ReconcileDebounced(ctx), "reconcile failed")
+	t.Cleanup(func() { //nolint:contextcheck // cleanup runs outside test context
+		_ = k8sClient.Delete(context.Background(), &networkv1alpha1.NodeNetworkConfig{ObjectMeta: metav1.ObjectMeta{Name: nodeName}})
+	})
+	npc := getNetplanConfig(t, ctx, nodeName)
+	require.Contains(t, npc.Spec.DesiredState.Network.VLans, "vlan.620")
+
+	// The API server accepts an unknown selector operator; the conversion fails.
+	createObj(t, ctx, &nc.InterfaceConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "ifc-invalid"},
+		Spec: nc.InterfaceConfigSpec{
+			NodeSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "ifc-invalid", Operator: "Bogus"},
+			}},
+			Ethernets: map[string]nc.EthernetConfig{"eth3": {Mtu: ptr(int32(9000))}},
+		},
+	})
+	require.NoError(t, k8sClient.Delete(ctx, l2a))
+
+	require.NoError(t, reconciler.ReconcileDebounced(ctx), "reconcile failed")
+	npc = getNetplanConfig(t, ctx, nodeName)
+	assert.Contains(t, npc.Spec.DesiredState.Network.VLans, "vlan.620",
+		"NodeNetplanConfig must keep the last-good spec while an InterfaceConfig is invalid")
+}

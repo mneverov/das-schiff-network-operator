@@ -296,8 +296,9 @@ func setupIntentReconciler(mgr manager.Manager, apiTimeout time.Duration, cfg *o
 		return fmt.Errorf("unable to create intent controller: %w", err)
 	}
 
-	// InterfaceConfig controller stays in the operator — it produces
-	// NodeNetplanConfig resources which are our own CRD, not opinionated.
+	// The intent reconciler merges InterfaceConfig devices into the
+	// NodeNetplanConfig. The InterfaceConfig controller only removes the
+	// legacy cleanup finalizer from deleted objects.
 	// MetalLB and Coil controllers are separate binaries (cmd/platform-*/).
 	if err = (&platform.InterfaceConfigReconciler{
 		Client: mgr.GetClient(),
