@@ -12,30 +12,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/telekom/das-schiff-network-operator/api/v1alpha1"
-	"github.com/telekom/das-schiff-network-operator/pkg/debounce"
 )
 
 const (
-	defaultDebounceTime = 1 * time.Second
-	DefaultTimeout      = "60s"
+	DefaultTimeout = "60s"
 )
 
 // ConfigReconciler is responsible for creating NetworkConfigRevision objects.
 type ConfigReconciler struct {
-	logger    logr.Logger
-	debouncer *debounce.Debouncer
-	client    client.Client
-	timeout   time.Duration
+	logger  logr.Logger
+	client  client.Client
+	timeout time.Duration
 }
 
 type reconcileConfig struct {
 	*ConfigReconciler
 	logr.Logger
-}
-
-// Reconcile starts reconciliation.
-func (cr *ConfigReconciler) Reconcile(ctx context.Context) {
-	cr.debouncer.Debounce(ctx)
 }
 
 // // NewConfigReconciler creates new reconciler that creates NetworkConfigRevision objects.
@@ -46,12 +38,11 @@ func NewConfigReconciler(clusterClient client.Client, logger logr.Logger, timeou
 		client:  clusterClient,
 	}
 
-	reconciler.debouncer = debounce.NewDebouncer(reconciler.ReconcileDebounced, defaultDebounceTime, logger)
-
 	return reconciler, nil
 }
 
-func (cr *ConfigReconciler) ReconcileDebounced(ctx context.Context) error {
+// Reconcile builds a NetworkConfigRevision from all config objects and creates it if it is new.
+func (cr *ConfigReconciler) Reconcile(ctx context.Context) error {
 	r := &reconcileConfig{
 		ConfigReconciler: cr,
 		Logger:           cr.logger,

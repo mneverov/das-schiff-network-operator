@@ -419,7 +419,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 					node.Labels["network"] = value
 				}
 				Expect(fakeClient.Update(context.Background(), node)).To(Succeed())
-				Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+				Expect(crr.Reconcile(context.Background())).To(Succeed())
 				cfg := &v1alpha1.NodeNetworkConfig{}
 				Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
 				Expect(cfg.Spec.Revision).To(Equal(revision.Spec.Revision))
@@ -444,7 +444,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 				cfg.Status.LastAppliedConfigHash = cfg.Spec.ConfigHash
 				Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
 				resourceVersion := cfg.ResourceVersion
-				Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+				Expect(crr.Reconcile(context.Background())).To(Succeed())
 				Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
 				Expect(cfg.ResourceVersion).To(Equal(resourceVersion), "unchanged output must not redeploy")
 			}
@@ -460,7 +460,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			Expect(fakeClient.Update(context.Background(), &revision)).To(Succeed())
 			node.Labels["network"] = enabled
 			Expect(fakeClient.Update(context.Background(), node)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			cfg := &v1alpha1.NodeNetworkConfig{}
 			key := client.ObjectKey{Name: node.Name}
 			Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
@@ -475,7 +475,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 				node.Labels["network"] = value
 				node.Labels["unrelated"] = value
 				Expect(fakeClient.Update(context.Background(), node)).To(Succeed())
-				Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+				Expect(crr.Reconcile(context.Background())).To(Succeed())
 				Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
 				Expect(fakeClient.Get(context.Background(), key, netplanCfg)).To(Succeed())
 				Expect(cfg.ResourceVersion).To(Equal(configVersion))
@@ -569,7 +569,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 		It("should preserve provisioned status and start a fresh timeout when only the global revision changes", func() {
 			node.Labels["network"] = enabled
 			Expect(fakeClient.Update(context.Background(), node)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			cfg := &v1alpha1.NodeNetworkConfig{}
 			key := client.ObjectKey{Name: node.Name}
 			Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
@@ -587,7 +587,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			next.UID = types.UID(next.Name)
 			next.Spec.Layer2, next.Spec.Vrf = revision.Spec.Layer2, revision.Spec.Vrf
 			Expect(fakeClient.Create(context.Background(), &next)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
 			Expect(cfg.Spec.Revision).To(Equal(next.Spec.Revision))
 			Expect(cfg.Spec.ConfigHash).To(Equal(hash))
@@ -597,7 +597,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			Expect(wasConfigTimeoutReached(cfg, crr.preconfigTimeout)).To(BeFalse())
 			deploymentTime := cfg.Spec.ConfigUpdateTime.DeepCopy()
 			for range 2 {
-				Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+				Expect(crr.Reconcile(context.Background())).To(Succeed())
 				Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&next), &next)).To(Succeed())
 				Expect(next.Status.IsInvalid).To(BeFalse(), "old timestamps must not prematurely invalidate the new revision")
 				Expect(next.Status.Ready).To(BeZero())
@@ -614,14 +614,14 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			cfg.Status.LastAppliedRevision = cfg.Spec.Revision
 			cfg.Status.LastAppliedConfigHash = cfg.Spec.ConfigHash
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&next), &next)).To(Succeed())
 			Expect(next.Status.IsInvalid).To(BeTrue(), "failure before acknowledgement must still invalidate the new revision")
 			Expect(next.Status.Deployed).To(BeFalse())
 		})
 
 		It("should recover a failed node-local update when labels are corrected", func() {
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			key := client.ObjectKey{Name: node.Name}
 			cfg := &v1alpha1.NodeNetworkConfig{}
 			Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
@@ -636,7 +636,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
 			node.Labels["network"] = enabled
 			Expect(fakeClient.Update(context.Background(), node)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
 			Expect(cfg.Spec.ConfigHash).ToNot(Equal(originalHash))
 			Expect(cfg.Annotations).To(HaveKeyWithValue(nodeLocalRevisionAnnotation, revision.Spec.Revision))
@@ -646,7 +646,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			delete(node.Labels, "network")
 			Expect(fakeClient.Update(context.Background(), node)).To(Succeed())
 
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
 			Expect(cfg.Spec.ConfigHash).To(Equal(originalHash))
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
@@ -661,7 +661,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			cfg.OwnerReferences = []metav1.OwnerReference{{Kind: "Node", Name: node.Name, UID: node.UID}, {Name: revision.Name}}
 			Expect(fakeClient.Create(context.Background(), &cfg)).To(Succeed())
 			Expect(fakeClient.Status().Update(context.Background(), &cfg)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&cfg), &cfg)).To(Succeed())
 			Expect(cfg.Spec.ConfigHash).To(Equal(previousConfigHash))
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
@@ -682,12 +682,12 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 				Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
 			}
 			configs := &v1alpha1.NodeNetworkConfigList{}
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.List(context.Background(), configs)).To(Succeed())
 			Expect(configs.Items).To(HaveLen(1))
 			first := configs.Items[0].DeepCopy()
 			acknowledge(first)
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.List(context.Background(), configs)).To(Succeed())
 			Expect(configs.Items).To(HaveLen(2))
 			second := configs.Items[0].DeepCopy()
@@ -705,7 +705,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			Expect(fakeClient.Status().Update(context.Background(), rebooted)).To(Succeed())
 			acknowledge(second)
 			restarted := *crr
-			Expect(restarted.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(restarted.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.List(context.Background(), configs)).To(Succeed())
 			Expect(configs.Items).To(HaveLen(3), "recovery must not occupy the single rollout slot")
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
@@ -722,7 +722,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 					acknowledge(cfg)
 				}
 			}
-			Expect(restarted.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(restarted.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			Expect(revision.Status.Ready).To(Equal(3))
 			Expect(revision.Status.Total).To(Equal(3))
@@ -735,7 +735,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 		})
 
 		It("should still time out an interrupted first attempt while the node is NotReady", func() {
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			cfg := &v1alpha1.NodeNetworkConfig{}
 			Expect(fakeClient.Get(context.Background(), client.ObjectKey{Name: node.Name}, cfg)).To(Succeed())
 			start := metav1.NewTime(time.Now().Add(-time.Hour))
@@ -745,7 +745,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
 			node.Status.Conditions[0].Status = corev1.ConditionFalse
 			Expect(fakeClient.Status().Update(context.Background(), node)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			Expect(revision.Status.Deployed).To(BeFalse())
 			Expect(revision.Status.IsInvalid).To(BeTrue())
@@ -754,7 +754,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 		})
 
 		It("should persist a complete rollout and survive interrupted recovery after an operator restart", func() {
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			key := client.ObjectKey{Name: node.Name}
 			cfg := &v1alpha1.NodeNetworkConfig{}
 			Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
@@ -767,7 +767,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			cfg.Status.LastSuccessfulRevision = cfg.Spec.Revision
 			cfg.Status.LastSuccessfulConfigHash = cfg.Spec.ConfigHash
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			Expect(revision.Status.Deployed).To(BeTrue())
 
@@ -780,7 +780,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			node.Status.Conditions[0].Status = corev1.ConditionFalse
 			Expect(fakeClient.Status().Update(context.Background(), node)).To(Succeed())
 			restarted := *crr
-			Expect(restarted.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(restarted.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			Expect(revision.Status.Deployed).To(BeTrue())
 			Expect(revision.Status.IsInvalid).To(BeFalse())
@@ -794,14 +794,14 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			other := makeNode("node2", true)
 			other.UID = types.UID(other.Name)
 			Expect(fakeClient.Create(context.Background(), other)).To(Succeed())
-			Expect(restarted.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(restarted.Reconcile(context.Background())).To(Succeed())
 			otherCfg := &v1alpha1.NodeNetworkConfig{}
 			Expect(fakeClient.Get(context.Background(), client.ObjectKey{Name: other.Name}, otherCfg)).To(Succeed())
 			Expect(otherCfg.Spec.Revision).To(Equal(revision.Spec.Revision))
 		})
 
 		It("should backfill a previously completed rollout before processing a recovery failure", func() {
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			revision.Status.Ready, revision.Status.Total = 1, 1
 			revision.Status.Ongoing, revision.Status.Queued = 0, 0
@@ -813,7 +813,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			cfg.Status.LastAppliedConfigHash = cfg.Spec.ConfigHash
 			cfg.Status.ErrorMessage = "vSR unavailable during recovery"
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			Expect(revision.Status.Deployed).To(BeTrue())
 			Expect(revision.Status.IsInvalid).To(BeFalse())
@@ -824,7 +824,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 		It("should not infer completion from counters that exclude an unconfigured NotReady node", func() {
 			other := makeNode("node2", false)
 			Expect(fakeClient.Create(context.Background(), other)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			cfg := &v1alpha1.NodeNetworkConfig{}
 			Expect(fakeClient.Get(context.Background(), client.ObjectKey{Name: node.Name}, cfg)).To(Succeed())
 			cfg.Status.ConfigStatus = StatusProvisioned
@@ -832,7 +832,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			cfg.Status.LastAppliedConfigHash = cfg.Spec.ConfigHash
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
 			for range 2 {
-				Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+				Expect(crr.Reconcile(context.Background())).To(Succeed())
 				Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 				Expect(revision.Status.Ready).To(Equal(1))
 				Expect(revision.Status.Total).To(Equal(2))
@@ -841,7 +841,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 		})
 
 		It("should not backfill stale completion counters when only the previous revision was acknowledged", func() {
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			revision.Status.Ready, revision.Status.Total = 1, 1
 			revision.Status.Ongoing, revision.Status.Queued = 0, 0
@@ -852,7 +852,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			cfg.Status.LastAppliedRevision = "rev000"
 			cfg.Status.LastAppliedConfigHash = cfg.Spec.ConfigHash
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			Expect(revision.Status.Deployed).To(BeFalse())
 			Expect(revision.Status.Ready).To(BeZero())
@@ -860,7 +860,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 		})
 
 		DescribeTable("rejecting stale completion counters when a previously configured node was deleted", func(deleteConfig bool) {
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			cfg := &v1alpha1.NodeNetworkConfig{}
 			Expect(fakeClient.Get(context.Background(), client.ObjectKey{Name: node.Name}, cfg)).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
@@ -875,18 +875,18 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			}
 			Expect(fakeClient.Delete(context.Background(), node)).To(Succeed())
 
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			Expect(revision.Status.Deployed).To(BeFalse(), "the remaining node never received the revision")
 			other.Status.Conditions[0].Status = corev1.ConditionTrue
 			Expect(fakeClient.Status().Update(context.Background(), other)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKey{Name: other.Name}, cfg)).To(Succeed())
 			cfg.Status.ConfigStatus = StatusInvalid
 			cfg.Status.LastAppliedRevision = cfg.Spec.Revision
 			cfg.Status.LastAppliedConfigHash = cfg.Spec.ConfigHash
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			Expect(revision.Status.IsInvalid).To(BeTrue(), "the remaining node must retain first-attempt failure handling")
 		},
@@ -898,7 +898,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			other := makeNode("node2", false)
 			other.UID = types.UID(other.Name)
 			Expect(fakeClient.Create(context.Background(), other)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			cfg := &v1alpha1.NodeNetworkConfig{}
 			key := client.ObjectKey{Name: node.Name}
 			Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
@@ -908,7 +908,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
 			other.Status.Conditions[0].Status = corev1.ConditionTrue
 			Expect(fakeClient.Status().Update(context.Background(), other)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			otherCfg := &v1alpha1.NodeNetworkConfig{}
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(other), otherCfg)).To(Succeed())
 			otherCfg.Status.ConfigStatus = StatusProvisioned
@@ -927,7 +927,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 				Expect(fakeClient.Status().Update(context.Background(), &revision)).To(Succeed())
 			}
 			for range 2 {
-				Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+				Expect(crr.Reconcile(context.Background())).To(Succeed())
 				Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 				Expect(revision.Status.Deployed).To(BeFalse())
 				Expect(revision.Status.Ready).To(Equal(1), "the old node's success must not transfer")
@@ -936,7 +936,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 
 			replacement.Status.Conditions[0].Status = corev1.ConditionTrue
 			Expect(fakeClient.Status().Update(context.Background(), replacement)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), key, cfg)).To(Succeed())
 			Expect(cfg.OwnerReferences).To(ContainElement(And(
 				HaveField("Kind", "Node"), HaveField("UID", replacement.UID),
@@ -946,7 +946,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			cfg.Status.LastAppliedRevision = cfg.Spec.Revision
 			cfg.Status.LastAppliedConfigHash = cfg.Spec.ConfigHash
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&revision), &revision)).To(Succeed())
 			Expect(revision.Status.Deployed).To(BeFalse())
 			Expect(revision.Status.IsInvalid).To(BeTrue(), "replacement must retain first-attempt failure handling")
@@ -961,7 +961,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			next := makeRevision("rev002", false, time.Now().Add(time.Minute))
 			next.UID = types.UID(next.Name)
 			Expect(fakeClient.Create(context.Background(), &next)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			cfg := &v1alpha1.NodeNetworkConfig{}
 			Expect(fakeClient.Get(context.Background(), client.ObjectKey{Name: node.Name}, cfg)).To(Succeed())
 			Expect(cfg.Spec.Revision).To(Equal(next.Spec.Revision))
@@ -970,7 +970,7 @@ var _ = Describe("ConfigRevisionReconciler helpers", func() {
 			cfg.Status.LastAppliedConfigHash = cfg.Spec.ConfigHash
 			cfg.Status.ErrorMessage = "new configuration rejected"
 			Expect(fakeClient.Status().Update(context.Background(), cfg)).To(Succeed())
-			Expect(crr.reconcileDebounced(context.Background())).To(Succeed())
+			Expect(crr.Reconcile(context.Background())).To(Succeed())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&next), &next)).To(Succeed())
 			Expect(next.Status.Deployed).To(BeFalse())
 			Expect(next.Status.IsInvalid).To(BeTrue())

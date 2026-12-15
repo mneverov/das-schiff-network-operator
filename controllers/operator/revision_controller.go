@@ -23,11 +23,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	networkv1alpha1 "github.com/telekom/das-schiff-network-operator/api/v1alpha1"
 	"github.com/telekom/das-schiff-network-operator/pkg/reconciler/operator"
@@ -35,6 +36,8 @@ import (
 
 const (
 	revisionRequeueTime = 1 * time.Minute
+	// revisionControllerName is the name that the builder derived from For(&NetworkConfigRevision{}).
+	revisionControllerName = "networkconfigrevision"
 )
 
 // NetworkConfigRevisionReconciler reconciles a NetworkConfigRevision object.
@@ -59,21 +62,46 @@ type RevisionReconciler struct {
 func (r *RevisionReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	_ = log.FromContext(ctx)
 
-	// Run ReconcileDebounced through debouncer
-	r.Reconciler.Reconcile(ctx)
+	if err := r.Reconciler.Reconcile(ctx); err != nil {
+		return ctrl.Result{}, fmt.Errorf("revision reconciliation failed: %w", err)
+	}
 
 	return ctrl.Result{RequeueAfter: revisionRequeueTime}, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
+// Every event maps to one empty request, so the work queue collapses events
+// and the full reconcile runs once for a burst instead of once per object.
 func (r *RevisionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	err := ctrl.NewControllerManagedBy(mgr).
-		For(&networkv1alpha1.NetworkConfigRevision{}).
-		Watches(&corev1.Node{}, &handler.EnqueueRequestForObject{}).
-		Owns(&networkv1alpha1.NodeNetworkConfig{}, builder.MatchEveryOwner).
+		// Keep the name that For(&NetworkConfigRevision{}) gave, so the controller metrics keep their label.
+		Named(revisionControllerName).
+		Watches(&networkv1alpha1.NetworkConfigRevision{}, handler.EnqueueRequestsFromMapFunc(mapToSingleRequest)).
+		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(mapToSingleRequest)).
+		Watches(&networkv1alpha1.NodeNetworkConfig{}, handler.EnqueueRequestsFromMapFunc(mapOwnedConfigToSingleRequest)).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("error creating controller: %w", err)
+	}
+	return nil
+}
+
+func mapToSingleRequest(_ context.Context, _ client.Object) []reconcile.Request {
+	return []reconcile.Request{{}}
+}
+
+// mapOwnedConfigToSingleRequest enqueues the single request only for a config
+// that a NetworkConfigRevision owns. It keeps the filter of the former
+// Owns(&NodeNetworkConfig{}, builder.MatchEveryOwner).
+func mapOwnedConfigToSingleRequest(_ context.Context, obj client.Object) []reconcile.Request {
+	for _, ref := range obj.GetOwnerReferences() {
+		gv, err := schema.ParseGroupVersion(ref.APIVersion)
+		if err != nil {
+			continue
+		}
+		if gv.Group == networkv1alpha1.GroupVersion.Group && ref.Kind == "NetworkConfigRevision" {
+			return []reconcile.Request{{}}
+		}
 	}
 	return nil
 }

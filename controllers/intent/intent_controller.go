@@ -72,12 +72,15 @@ type Controller struct {
 //+kubebuilder:rbac:groups=network-connector.sylvaproject.org,resources=nodeattachments,verbs=get;list;watch
 //+kubebuilder:rbac:groups=network-connector.sylvaproject.org,resources=nodeattachments/status,verbs=get;update;patch
 
-// Reconcile handles any intent CRD change by triggering the debounced reconciler.
+// Reconcile handles any intent CRD change by running the intent reconciler.
+// It returns the reconciler error, so the work queue retries with backoff.
 func (r *Controller) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
-	logger.V(1).Info("intent CRD change detected, triggering debounced reconciliation")
+	logger.V(1).Info("intent CRD change detected, running reconciliation")
 
-	r.Reconciler.Reconcile(ctx)
+	if err := r.Reconciler.Reconcile(ctx); err != nil {
+		return ctrl.Result{}, fmt.Errorf("intent reconciliation failed: %w", err)
+	}
 
 	return ctrl.Result{}, nil
 }

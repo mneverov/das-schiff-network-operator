@@ -240,7 +240,7 @@ func createObj(t *testing.T, ctx context.Context, obj client.Object) {
 
 func reconcileAndGetNNC(t *testing.T, ctx context.Context, nodeName string) *networkv1alpha1.NodeNetworkConfig {
 	t.Helper()
-	require.NoError(t, reconciler.ReconcileDebounced(ctx), "reconcile failed")
+	require.NoError(t, reconciler.Reconcile(ctx), "reconcile failed")
 	nnc := &networkv1alpha1.NodeNetworkConfig{}
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: nodeName}, nnc), "get NNC %s", nodeName)
 	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), nnc) }) //nolint:contextcheck // cleanup runs outside test context
@@ -397,7 +397,7 @@ func TestL2ANodeSelector(t *testing.T) {
 	createObj(t, ctx, makeL2A("l2a-sel", "net-sel-501", destSelector("sel"),
 		&metav1.LabelSelector{MatchLabels: map[string]string{"role": "worker"}}))
 
-	require.NoError(t, reconciler.ReconcileDebounced(ctx))
+	require.NoError(t, reconciler.Reconcile(ctx))
 
 	// Worker node should have L2
 	workerNNC := &networkv1alpha1.NodeNetworkConfig{}
@@ -588,7 +588,7 @@ func TestLifecycleUpdate(t *testing.T) {
 	require.NoError(t, k8sClient.Update(ctx, net))
 
 	// Reconcile again
-	require.NoError(t, reconciler.ReconcileDebounced(ctx))
+	require.NoError(t, reconciler.Reconcile(ctx))
 
 	nnc2 := &networkv1alpha1.NodeNetworkConfig{}
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: nodeName}, nnc2))
@@ -623,7 +623,7 @@ func TestLifecycleDelete(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, l2a), "delete L2A")
 
 	// Reconcile after delete
-	require.NoError(t, reconciler.ReconcileDebounced(ctx))
+	require.NoError(t, reconciler.Reconcile(ctx))
 
 	nnc2 := &networkv1alpha1.NodeNetworkConfig{}
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: nodeName}, nnc2))
@@ -645,7 +645,7 @@ func TestMultiNodeAssembly(t *testing.T) {
 	// No nodeSelector → should apply to all 3 nodes
 	createObj(t, ctx, makeL2A("l2a-multi", "net-multi", destSelector("multi"), nil))
 
-	require.NoError(t, reconciler.ReconcileDebounced(ctx))
+	require.NoError(t, reconciler.Reconcile(ctx))
 
 	for _, n := range nodes {
 		nnc := &networkv1alpha1.NodeNetworkConfig{}
@@ -701,7 +701,7 @@ func TestRevisionStableOnNoChange(t *testing.T) {
 	rv1 := nnc1.ResourceVersion
 
 	// Reconcile again with no changes
-	require.NoError(t, reconciler.ReconcileDebounced(ctx))
+	require.NoError(t, reconciler.Reconcile(ctx))
 
 	nnc2 := &networkv1alpha1.NodeNetworkConfig{}
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: nodeName}, nnc2))

@@ -73,7 +73,9 @@ type ConfigReconciler struct {
 func (r *ConfigReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	_ = log.FromContext(ctx)
 
-	r.Reconciler.Reconcile(ctx)
+	if err := r.Reconciler.Reconcile(ctx); err != nil {
+		return ctrl.Result{}, fmt.Errorf("config reconciliation failed: %w", err)
+	}
 
 	return ctrl.Result{RequeueAfter: requeueTime}, nil
 }

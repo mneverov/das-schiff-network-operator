@@ -45,7 +45,7 @@ func NewManager(c client.Client, logger logr.Logger) *Manager {
 }
 
 // ReconcileFinalizers checks all references and adds/removes finalizers.
-// Called from IntentReconciler.ReconcileDebounced after fetching all resources.
+// Called from Reconciler.Reconcile after fetching all resources.
 func (m *Manager) ReconcileFinalizers(ctx context.Context, fetched *resolver.FetchedResources) error {
 	if err := m.reconcileVRFFinalizers(ctx, fetched); err != nil {
 		return fmt.Errorf("VRF finalizers: %w", err)

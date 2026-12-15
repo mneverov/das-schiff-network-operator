@@ -25,7 +25,6 @@ import (
 
 	"github.com/telekom/das-schiff-network-operator/api/v1alpha1"
 	"github.com/telekom/das-schiff-network-operator/pkg/config"
-	"github.com/telekom/das-schiff-network-operator/pkg/debounce"
 	"github.com/telekom/das-schiff-network-operator/pkg/network/netplan"
 )
 
@@ -65,7 +64,6 @@ const (
 // ConfigRevisionReconciler is responsible for creating NodeConfig objects.
 type ConfigRevisionReconciler struct {
 	logger           logr.Logger
-	debouncer        *debounce.Debouncer
 	vrfConfig        *config.Config
 	client           client.Client
 	apiTimeout       time.Duration
@@ -93,11 +91,6 @@ type mirrorAllocCache struct {
 	alloc *loopbackAllocator
 }
 
-// Reconcile starts reconciliation.
-func (crr *ConfigRevisionReconciler) Reconcile(ctx context.Context) {
-	crr.debouncer.Debounce(ctx)
-}
-
 // // NewNodeConfigReconciler creates new reconciler that creates NodeConfig objects.
 func NewNodeConfigReconciler(clusterClient client.Client, logger logr.Logger, apiTimeout, configTimeout, preconfigTimeout time.Duration, s *runtime.Scheme, maxUpdating int, importMode ImportMode) (*ConfigRevisionReconciler, error) {
 	reconciler := &ConfigRevisionReconciler{
@@ -117,12 +110,12 @@ func NewNodeConfigReconciler(clusterClient client.Client, logger logr.Logger, ap
 	}
 	reconciler.vrfConfig = cfg
 
-	reconciler.debouncer = debounce.NewDebouncer(reconciler.reconcileDebounced, defaultDebounceTime, logger)
-
 	return reconciler, nil
 }
 
-func (crr *ConfigRevisionReconciler) reconcileDebounced(ctx context.Context) error {
+// Reconcile rolls out the first valid revision to the nodes and updates the revision status.
+// It is not safe for concurrent use: it keeps a cache of the mirror loopback allocation.
+func (crr *ConfigRevisionReconciler) Reconcile(ctx context.Context) error {
 	revisions, err := listRevisions(ctx, crr.client)
 	if err != nil {
 		return fmt.Errorf("error listing revisions: %w", err)

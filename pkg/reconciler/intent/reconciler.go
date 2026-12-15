@@ -34,7 +34,6 @@ import (
 
 	networkv1alpha1 "github.com/telekom/das-schiff-network-operator/api/v1alpha1"
 	nc "github.com/telekom/das-schiff-network-operator/api/v1alpha1/network-connector"
-	"github.com/telekom/das-schiff-network-operator/pkg/debounce"
 	"github.com/telekom/das-schiff-network-operator/pkg/network/netplan"
 	"github.com/telekom/das-schiff-network-operator/pkg/reconciler/intent/assembler"
 	"github.com/telekom/das-schiff-network-operator/pkg/reconciler/intent/builder"
@@ -47,7 +46,6 @@ import (
 )
 
 const (
-	defaultDebounceTime = 1 * time.Second
 	// DefaultTimeout is the default API timeout.
 	DefaultTimeout = "60s"
 )
@@ -56,7 +54,6 @@ const (
 // and produces NodeNetworkConfig objects per node.
 type Reconciler struct {
 	logger           logr.Logger
-	debouncer        *debounce.Debouncer
 	client           client.Client
 	timeout          time.Duration
 	namespace        string
@@ -100,18 +97,11 @@ func NewReconciler(
 		legacyDetector:   legacy.NewDetector(clusterClient, logger),
 	}
 
-	r.debouncer = debounce.NewDebouncer(r.ReconcileDebounced, defaultDebounceTime, logger)
-
 	return r, nil
 }
 
-// Reconcile triggers the debounced reconciliation.
-func (r *Reconciler) Reconcile(ctx context.Context) {
-	r.debouncer.Debounce(ctx)
-}
-
-// ReconcileDebounced is the main reconciliation logic executed after debounce.
-func (r *Reconciler) ReconcileDebounced(ctx context.Context) error {
+// Reconcile is the main reconciliation logic.
+func (r *Reconciler) Reconcile(ctx context.Context) error {
 	r.logger.Info("starting intent reconciliation")
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, r.timeout)
